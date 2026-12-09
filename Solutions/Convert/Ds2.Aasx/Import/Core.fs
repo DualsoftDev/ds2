@@ -10,6 +10,8 @@ open Ds2.Core.Store
 
 module internal AasxImportCore =
 
+    exception SequenceImportError of string
+
     let log = SimpleLog.create "Ds2.Aasx.AasxImporter"
 
     let valueOrEmpty (p: Property) = if p.Value = null then "" else p.Value

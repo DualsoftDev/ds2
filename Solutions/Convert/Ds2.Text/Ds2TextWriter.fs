@@ -3,6 +3,9 @@ namespace Ds2.Text
 open System
 open System.Collections.Generic
 open System.Text
+open System.Text.Encodings.Web
+open System.Text.Json
+open System.Text.Unicode
 open Ds2.Core
 open Ds2.Core.Store
 
@@ -214,6 +217,10 @@ module Ds2TextWriter =
         // 단일 leaf 또는 자식 그룹이다. 누락하거나 상수로 바꾸지 않고 지원 경계를 알린다.
         let unsupported reason =
             raise (NotSupportedException(sprintf "DS2TEXT_CONDITION_SHAPE: 조건 %O을 DS2 Text로 보존할 수 없습니다: %s" c.Id reason))
+        if c.LegacyEvaluateEmpty then
+            invalidOp $"Condition {c.Id} uses a legacy empty Boolean group. Export with @model."
+        if c.LegacyGroupRising then
+            unsupported "그룹 전체의 상승 에지는 @model 표기로 보존됩니다."
         if c.ApiCalls.Count > 0 && c.Children.Count > 0 then
             unsupported "직접 ApiCall과 자식 조건이 혼합되어 있습니다."
         if c.ApiCalls.Count > 1 then
@@ -298,7 +305,7 @@ module Ds2TextWriter =
         // 만들어졌다. 레퍼런스를 글에서 없애면서 겹칠 일 자체가 사라졌다.
         let textNameOf (c: Call) = c.Name
         /// 글에 적는 꼴 — `장비.기능` 두 토막을 각각 따옴표 규칙에 맞춘다.
-        let callText (c: Call) = Ds2TextLexeme.path (c.Name.Split '.')
+        let callText (c: Call) = Ds2TextLexeme.path [ c.DevicesAlias; c.ApiName ]
 
         // 묶음 이름은 저장소에 없다 — 글로 적을 때 `group1`·`group2` 로 짓는다.
         // 전에는 `DsGroup` 엔티티로 이름을 보존하고, 그것이 저장된 Group 간선과
@@ -326,8 +333,7 @@ module Ds2TextWriter =
             let unsupported reason =
                 raise (NotSupportedException(sprintf "DS2TEXT_CONDITION_TARGET: 조건 ApiCall %O을 DS2 Text로 보존할 수 없습니다: %s" leaf.Id reason))
             let resolveTarget (a: ApiCall) =
-                let parts = if isNull a.Name then [||] else a.Name.Split '.'
-                if parts.Length <> 2 || (parts |> Array.exists String.IsNullOrWhiteSpace) then
+                if String.IsNullOrWhiteSpace a.Name || not (a.Name.Contains '.') then
                     unsupported "대상은 명시적인 System.Api 이름이어야 합니다. raw 상수 또는 잘못된 경로는 지원하지 않습니다."
                 let api =
                     match a.ApiDefId with
@@ -340,7 +346,8 @@ module Ds2TextWriter =
                     match systemOfId.TryGetValue api.ParentId with
                     | true, value when projectSystemIds.Contains value.Id -> value
                     | _ -> unsupported "API의 System이 출력 프로젝트에 존재하지 않습니다."
-                if parts.[0] <> sys.Name || parts.[1] <> api.Name then
+                if String.IsNullOrWhiteSpace sys.Name || String.IsNullOrWhiteSpace api.Name
+                   || a.Name <> sys.Name + "." + api.Name then
                     unsupported "Name과 ApiDefId가 가리키는 실제 System/API 이름이 다릅니다."
                 api.Id, Ds2TextLexeme.path [ sys.Name; api.Name ]
             let targetId, target = resolveTarget leaf
@@ -535,12 +542,10 @@ module Ds2TextWriter =
 
                                 let bindingLines (a: ApiCall) =
                                     let acc = ResizeArray<string>()
-                                    let inAddr  = a.InTag  |> Option.map (fun t -> t.Address)
-                                    let outAddr = a.OutTag |> Option.map (fun t -> t.Address)
                                     // 생략된 Studio binding은 UndefinedValue다. bool true도
                                     // 명시해야 원래 수신/지시 사양을 미정 값으로 바꾸지 않는다.
-                                    acc.Add("input " + Ds2TextSpec.formatWithTag "==" inAddr a.InputSpec + ";")
-                                    acc.Add("output " + Ds2TextSpec.formatWithTag "=" outAddr a.OutputSpec + ";")
+                                    acc.Add("input " + Ds2TextSpec.formatBinding "==" a.InTag a.InputSpec + ";")
+                                    acc.Add("output " + Ds2TextSpec.formatBinding "=" a.OutTag a.OutputSpec + ";")
                                     if a.ContactKind <> ContactKind.NoContact then
                                         let name =
                                             match a.ContactKind with
@@ -630,6 +635,39 @@ module Ds2TextWriter =
     /// Default readable output deliberately omits declaration identities.
     let write (store: DsStore) (projectId: Guid) : string =
         writeWithOptions store projectId Ds2TextOptions.Default
+
+    // Use the SDF field names and F# union converters. Write numbers from the
+    // native records so, for example, an Int64 PLC limit keeps every digit.
+    let private recordOptions =
+        let options = JsonOptions.createProjectSerializationOptions ()
+        options.WriteIndented <- false
+        options.Encoder <- JavaScriptEncoder.Create(UnicodeRanges.All)
+        options
+
+    /// Editable, identity-preserving DS2 Text for one imported v1 model.
+    /// Each declaration is authoritative, including references and PLC settings.
+    let writeModel (store: DsStore) (projectId: Guid) : string =
+        Ds2TextModelValidation.validate store projectId
+        let project = store.Projects.[projectId]
+        let buffer = StringBuilder()
+        buffer.Append("ds2 4;\nproject ").Append(jl project.Name)
+              .Append(" #\"").Append(projectId.ToString("D")).Append("\" {\n  @model {\n") |> ignore
+        let records (kind: string) (items: Dictionary<Guid, 'T>) =
+            for KeyValue(id, record) in items do
+                if id = Guid.Empty then invalidOp $"'{kind}' 모델 항목의 식별자가 비어 있습니다."
+                buffer.Append("    @").Append(kind).Append(" #\"").Append(id.ToString("D"))
+                      .Append("\" ").Append(JsonSerializer.Serialize(record, recordOptions))
+                      .Append(";\n") |> ignore
+        records "project" store.Projects
+        records "system" store.Systems
+        records "flow" store.Flows
+        records "work" store.Works
+        records "call" store.Calls
+        records "api" store.ApiDefs
+        records "workArrow" store.ArrowWorks
+        records "callArrow" store.ArrowCalls
+        records "interfaces" store.AssetInterfaces
+        buffer.Append("  }\n}\n").ToString()
 
     /// 저장소의 첫 프로젝트를 적는다 (프로젝트가 없으면 빈 문자열).
     let writeStore (store: DsStore) : string =

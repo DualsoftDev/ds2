@@ -11,6 +11,38 @@ open Ds2.Core.Store
 module internal AasxImportGraph =
 
     open AasxImportCore
+    open StrictSequence
+
+    let private restoreProperties format smc (entity: DsEntity) =
+        match format with
+        | CamelProperties -> LegacySequence.applyProperties smc entity
+        | PascalProperties -> LegacyPascalSequence.applyProperties smc entity
+        | Flat ->
+            match entity with
+            | :? Call as c ->
+                getProp smc "CallConditions" |> Option.iter (fun old ->
+                    if (getProp smc "Conditions").IsSome then
+                        raise (SequenceImportError($"Call {c.Id}: Conditions와 CallConditions가 함께 저장되어 있습니다."))
+                    c.Conditions <- LegacySequence.restoreConditions c.Id old)
+                if getProp smc "Interlocked" |> Option.exists System.Boolean.Parse then
+                    raise (SequenceImportError($"Call {c.Id}: 이전 Interlocked 동작을 복원할 수 없습니다."))
+            | :? ApiDef as a ->
+                let oldAction = getProp smc "ApiDefActionType"
+                let push = getProp smc "IsPush" |> Option.map System.Boolean.Parse
+                let restore action =
+                    if (getProp smc "ActionType").IsSome && a.ActionType <> action then
+                        raise (SequenceImportError($"API {a.Id}: 이전 ActionType 설정과 현재 값이 다릅니다."))
+                    a.ActionType <- action
+                match oldAction, push with
+                | Some json, flag ->
+                    let action = System.Text.Json.Nodes.JsonNode.Parse(json)
+                    if action["Case"].GetValue<string>() <> "Normal" || flag = Some true then
+                        raise (SequenceImportError($"API {a.Id}: 지원하지 않는 이전 ApiDefActionType {json}"))
+                    restore (ActionType.Normal None)
+                | None, Some true -> restore ActionType.Latch
+                | _ -> ()
+            | _ -> ()
+        | _ -> ()
 
     let private setPropsFromAasxFields<'T> (smc: SubmodelElementCollection) (entity: 'T) =
         let entityType = entity.GetType()
@@ -45,8 +77,22 @@ module internal AasxImportGraph =
                         fromJsonProp<ResizeArray<TokenSpec>> smc attr.FieldName
                         |> Option.iter (fun ts -> prop.SetValue(entity, ts))
                     elif prop.PropertyType = typeof<IOTag option> then
-                        fromJsonProp<IOTag option> smc attr.FieldName
+                        getProp smc attr.FieldName |> Option.map LegacyFlatValues.readTag
                         |> Option.iter (fun t -> prop.SetValue(entity, t))
+                    elif prop.PropertyType = typeof<LegacyProjectExportProperties option> then
+                        getProp smc attr.FieldName
+                        |> Option.iter (fun json ->
+                            let legacy = Ds2.Serialization.JsonConverter.deserialize<LegacyProjectExportProperties> json
+                            prop.SetValue(entity, Some legacy))
+                    elif prop.PropertyType = typeof<LegacySystemProperties option> then
+                        getProp smc attr.FieldName |> Option.iter (fun json ->
+                            prop.SetValue(entity, Some(Ds2.Serialization.JsonConverter.deserialize<LegacySystemProperties> json)))
+                    elif prop.PropertyType = typeof<LegacyWorkProperties option> then
+                        getProp smc attr.FieldName |> Option.iter (fun json ->
+                            prop.SetValue(entity, Some(Ds2.Serialization.JsonConverter.deserialize<LegacyWorkProperties> json)))
+                    elif prop.PropertyType = typeof<ContactKind> then
+                        getProp smc attr.FieldName
+                        |> Option.iter (fun text -> prop.SetValue(entity, Enum.Parse<ContactKind>(text)))
                     elif prop.PropertyType = typeof<ValueSpec> then
                         fromJsonProp<ValueSpec> smc attr.FieldName
                         |> Option.iter (fun s -> prop.SetValue(entity, s))
@@ -72,10 +118,10 @@ module internal AasxImportGraph =
                         getProp smc attr.FieldName
                         |> Option.iter (fun s -> prop.SetValue(entity, parseArrowType s))
                     elif prop.PropertyType = typeof<ActionType> then
-                        fromJsonProp<ActionType> smc attr.FieldName
+                        getProp smc attr.FieldName |> Option.map LegacyFlatValues.readAction
                         |> Option.iter (fun at -> prop.SetValue(entity, at))
                     elif prop.PropertyType = typeof<SensingType> then
-                        fromJsonProp<SensingType> smc attr.FieldName
+                        getProp smc attr.FieldName |> Option.map LegacyFlatValues.readSensing
                         |> Option.iter (fun st -> prop.SetValue(entity, st))
                     elif prop.PropertyType = typeof<bool> then
                         getProp smc attr.FieldName
@@ -111,19 +157,24 @@ module internal AasxImportGraph =
             Some apiCall
         with ex -> log.Warn($"smcToApiCall 실패: {ex.Message}", ex); None
 
-    let smcToCall (smc: SubmodelElementCollection) (workId: Guid) : Call option =
+    let smcToCall legacy (smc: SubmodelElementCollection) (workId: Guid) : Call option =
         try
             let call = Call("", "", workId)
             setPropsFromAasxFields smc call
             let apiCalls = getChildSmlSmcs smc ApiCalls_ |> List.choose smcToApiCall
             if not apiCalls.IsEmpty then
                 call.ApiCalls <- ResizeArray(apiCalls)
+            elif legacy = CamelProperties then
+                call.ApiCalls <- Ds2.Serialization.JsonConverter.deserialize<ResizeArray<ApiCall>> (LegacySequence.requiredProperty smc ApiCalls_)
             else
                 fromJsonProp<ResizeArray<ApiCall>> smc ApiCalls_ |> Option.iter (fun acs -> call.ApiCalls <- acs)
+            restoreProperties legacy smc call
             Some call
-        with ex -> log.Warn($"smcToCall 실패: {ex.Message}", ex); None
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"smcToCall 실패: {ex.Message}", ex); None
 
-    let smcToWork
+    let smcToWork legacy
         (smc: SubmodelElementCollection)
         : (Work * Call list * ArrowBetweenCalls list) option =
         try
@@ -137,50 +188,61 @@ module internal AasxImportGraph =
             | Some flowId ->
                 let work = Work("", "", flowId)
                 setPropsFromAasxFields smc work
-                let calls      = getChildSmlSmcs smc Calls_  |> List.choose (fun c -> smcToCall c work.Id)
-                let arrowCalls = getChildSmlSmcs smc Arrows_ |> List.choose (fun a -> smcToArrowCall a work.Id)
-                Some (work, calls, arrowCalls)
-        with ex -> log.Warn($"smcToWork 실패: {ex.Message}", ex); None
+                restoreProperties legacy smc work
+                let calls = parseStrictList work.Name "Call" (getChildSmlSmcs smc Calls_) (fun c -> smcToCall legacy c work.Id)
+                let arrows = parseStrictList work.Name "Arrow" (getChildSmlSmcs smc Arrows_) (fun a -> smcToArrowCall a work.Id)
+                Option.map2 (fun cs edges -> work, cs, edges) calls arrows
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"smcToWork 실패: {ex.Message}", ex); None
 
-    let smcToFlow (smc: SubmodelElementCollection) (systemId: Guid) : Flow option =
+    let smcToFlow legacy (smc: SubmodelElementCollection) (systemId: Guid) : Flow option =
         try
             let flow = Flow("", systemId)
             setPropsFromAasxFields smc flow
+            restoreProperties legacy smc flow
             Some flow
-        with ex -> log.Warn($"smcToFlow 실패: {ex.Message}", ex); None
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"smcToFlow 실패: {ex.Message}", ex); None
 
-    let smcToApiDef (smc: SubmodelElementCollection) (systemId: Guid) : ApiDef option =
+    let smcToApiDef legacy (smc: SubmodelElementCollection) (systemId: Guid) : ApiDef option =
         try
             let apiDef = ApiDef("", systemId)
             setPropsFromAasxFields smc apiDef
+            restoreProperties legacy smc apiDef
             Some apiDef
-        with ex -> log.Warn($"smcToApiDef 실패: {ex.Message}", ex); None
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"smcToApiDef 실패: {ex.Message}", ex); None
 
-    let smcToSystem (smc: SubmodelElementCollection)
+    let smcToSystem legacy (smc: SubmodelElementCollection)
         : (DsSystem * Flow list * Work list * Call list * ArrowBetweenCalls list * ArrowBetweenWorks list * ApiDef list) option =
         try
             let system = DsSystem("")
             setPropsFromAasxFields smc system
+            restoreProperties legacy smc system
             if String.IsNullOrEmpty(system.Name) && system.Id = Guid.Empty then
                 log.Error($"AASX import failed: System entry missing Name and Guid ({describeSmc smc}).")
                 None
             else
                 let systemLabel = $"System '{system.Name}' ({system.Id})"
 
-                match parseStrictList systemLabel "Flow" (getChildSmlSmcs smc Flows_) (fun f -> smcToFlow f system.Id) with
+                match parseStrictList systemLabel "Flow" (getChildSmlSmcs smc Flows_) (fun f -> smcToFlow legacy f system.Id) with
                 | None -> None
                 | Some flows ->
-                    match parseStrictList systemLabel "Work" (getChildSmlSmcs smc Works_) smcToWork with
+                    match parseStrictList systemLabel "Work" (getChildSmlSmcs smc Works_) (smcToWork legacy) with
                     | None -> None
                     | Some workResults ->
                         let works      = workResults |> List.map     (fun (w, _, _)   -> w)
                         let calls      = workResults |> List.collect (fun (_, cs, _)  -> cs)
+                        if legacy = PascalProperties then LegacyApiCallCatalog.restore smc system calls
                         let arrowCalls = workResults |> List.collect (fun (_, _, acs) -> acs)
 
                         match parseStrictList systemLabel "ArrowBetweenWorks" (getChildSmlSmcs smc Arrows_) (fun a -> smcToArrowWork a system.Id) with
                         | None -> None
                         | Some arrowWorks ->
-                            match parseStrictList systemLabel "ApiDef" (getChildSmlSmcs smc ApiDefs_) (fun a -> smcToApiDef a system.Id) with
+                            match parseStrictList systemLabel "ApiDef" (getChildSmlSmcs smc ApiDefs_) (fun a -> smcToApiDef legacy a system.Id) with
                             | None -> None
                             | Some apiDefs ->
                                 let flowIds = flows |> List.map (fun f -> f.Id) |> Set.ofList
@@ -203,7 +265,9 @@ module internal AasxImportGraph =
                                             None
                                         | None ->
                                             Some (system, flows, works, calls, arrowCalls, arrowWorks, apiDefs)
-        with ex -> log.Warn($"smcToSystem 실패: {ex.Message}", ex); None
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"smcToSystem 실패: {ex.Message}", ex); None
 
     /// AASX import 가 *DirectWrite* 로 Core Add* 의 invariant 가드를 우회하므로,
     /// populateStore 진입에서 system 단위로 *Core 와 동일한 invariant* 를 사전 검증.
@@ -240,6 +304,7 @@ module internal AasxImportGraph =
             | _ -> None
 
     let populateStore
+        (legacy: bool)
         (store: DsStore)
         (project: Project)
         (isActive: bool)
@@ -249,6 +314,7 @@ module internal AasxImportGraph =
             // 사용자 우려 fix: AASX import 가 Core Add* 우회 → invariant 가드 자체 적용.
             // 위반 system 은 skip + log. 외부 파일이 깨졌어도 valid 한 system 만 import.
             match validateSystemForImport store project system flows works apiDefs with
+            | Some reason when legacy -> raise (SequenceImportError reason)
             | Some reason ->
                 log.Warn($"AASX import — System '{system.Name}' 가 invariant 위반으로 skip: {reason}")
             | None ->
@@ -280,11 +346,11 @@ module internal AasxImportGraph =
             arrowWorks |> List.iter (fun a -> store.DirectWrite(store.ArrowWorks, a))
             apiDefs    |> List.iter (fun d -> store.DirectWrite(store.ApiDefs, d)))
 
-    let parseSystemsStrict
+    let parseSystemsStrict legacy
         (ownerLabel: string)
         (systemSmcs: SubmodelElementCollection list)
         : (DsSystem * Flow list * Work list * Call list * ArrowBetweenCalls list * ArrowBetweenWorks list * ApiDef list) list option =
-        parseStrictList ownerLabel "System" systemSmcs smcToSystem
+        parseStrictList ownerLabel "System" systemSmcs (smcToSystem legacy)
 
     let private hasDeviceRelativePath (smc: SubmodelElementCollection) : bool =
         getProp smc DeviceRelativePath_ |> Option.isSome
@@ -294,41 +360,46 @@ module internal AasxImportGraph =
         && not (System.IO.Path.IsPathRooted path)
         && not (path.Contains "..")
 
-    let private loadExternalDevice (mainDir: string) (smc: SubmodelElementCollection)
+    let private loadExternalDevice strict (mainDir: string) (smc: SubmodelElementCollection)
         : (DsSystem * Flow list * Work list * Call list * ArrowBetweenCalls list * ArrowBetweenWorks list * ApiDef list) option =
         let relPath = getProp smc DeviceRelativePath_ |> Option.defaultValue ""
         let deviceName = getProp smc DeviceName_ |> Option.defaultValue "<unknown>"
+        let expected = getProp smc DeviceGuid_ |> Option.bind tryParseGuid
         if not (isValidRelativePath relPath) then
-            log.Warn($"Device '{deviceName}': 잘못된 상대경로 '{relPath}' — 스킵")
-            None
+            raise (SequenceImportError($"Device '{deviceName}': 잘못된 상대경로 '{relPath}'."))
         else
             let fullPath = System.IO.Path.Combine(mainDir, relPath)
             if not (System.IO.File.Exists fullPath) then
-                log.Warn($"Device '{deviceName}': 파일 없음 '{fullPath}' — 스킵")
-                None
+                raise (SequenceImportError($"Device '{deviceName}': 참조된 AASX 파일 '{relPath}'이 없습니다."))
             else
                 match readEnvironment fullPath with
                 | None ->
-                    log.Warn($"Device '{deviceName}': AASX 읽기 실패 '{fullPath}' — 스킵")
-                    None
+                    raise (SequenceImportError($"Device '{deviceName}': 참조된 AASX 파일 '{relPath}'을 읽을 수 없습니다."))
                 | Some env ->
-                    if env.Submodels = null then None
+                    if env.Submodels = null then
+                        raise (SequenceImportError($"Device '{deviceName}': '{relPath}'에 서브모델이 없습니다."))
                     else
                         env.Submodels
                         |> Seq.tryPick (fun sm ->
-                            if sm.IdShort = SubmodelModelIdShort then
+                            let legacyModel = sm.IdShort = LegacySubmodelIdShort
+                            if sm.IdShort = SubmodelModelIdShort || legacyModel then
+                                if strict then StrictSequence.validateProject sm
                                 sm.SubmodelElements
                                 |> Seq.tryPick (function
                                     | :? SubmodelElementCollection as pSmc ->
+                                        let legacy = propertyFormat sm.IdShort pSmc
                                         let systemSmcs = getChildSmlSmcs pSmc ActiveSystems_
-                                        match parseSystemsStrict $"Device '{deviceName}'" systemSmcs with
-                                        | Some (head :: _) -> Some head
+                                        match parseSystemsStrict legacy $"Device '{deviceName}'" systemSmcs with
+                                        | Some [((system, _, _, _, _, _, _) as device)] when expected = Some system.Id -> Some device
                                         | _ -> None
                                     | _ -> None)
                             else None)
+                        |> Option.orElseWith (fun () ->
+                            raise (SequenceImportError($"Device '{deviceName}': '{relPath}'에서 참조된 DeviceGuid에 맞는 장치를 읽을 수 없습니다.")))
 
-    let submodelToProjectStore (sm: ISubmodel) (mainDir: string option) : (Project * DsStore) option =
+    let submodelToProjectStore strict (sm: ISubmodel) (mainDir: string option) : (Project * DsStore) option =
         try
+            if strict then StrictSequence.validateProject sm
             if sm = null || sm.SubmodelElements = null || sm.SubmodelElements.Count = 0 then
                 None
             else
@@ -337,39 +408,37 @@ module internal AasxImportGraph =
                     | :? SubmodelElementCollection as pSmc ->
                         let project = Project("")
                         setPropsFromAasxFields pSmc project
+                        let legacy = propertyFormat sm.IdShort pSmc
+                        restoreProperties legacy pSmc project
 
-                        match parseSystemsStrict $"Project '{project.Name}' ActiveSystems" (getChildSmlSmcs pSmc ActiveSystems_) with
+                        match parseSystemsStrict legacy $"Project '{project.Name}' ActiveSystems" (getChildSmlSmcs pSmc ActiveSystems_) with
                         | None -> None
                         | Some activeSystems ->
-                            let deviceRefSmcs = getChildSmlSmcs pSmc DeviceReferences_
+                            let deviceList =
+                                if sm.IdShort = LegacySubmodelIdShort && not (pSmc.Value |> Seq.exists (fun x -> x.IdShort = DeviceReferences_))
+                                then "PassiveSystems"
+                                else DeviceReferences_
+                            let deviceRefSmcs = getChildSmlSmcs pSmc deviceList
 
                             // 외부 참조 모드: DeviceRelativePath가 있고 mainDir가 있으면 외부 로드
-                            let hasExternalRefs =
-                                mainDir.IsSome
-                                && not deviceRefSmcs.IsEmpty
-                                && deviceRefSmcs |> List.exists hasDeviceRelativePath
-
                             let passiveSystems =
-                                if hasExternalRefs then
-                                    let dir = mainDir.Value
-                                    deviceRefSmcs
-                                    |> List.choose (fun smc ->
-                                        if hasDeviceRelativePath smc then loadExternalDevice dir smc
-                                        else smcToSystem smc |> Option.map id)
-                                    |> Some
-                                else
-                                    parseSystemsStrict $"Project '{project.Name}' DeviceReferences" deviceRefSmcs
+                                parseStrictList project.Name "DeviceReference" deviceRefSmcs (fun ref ->
+                                    if hasDeviceRelativePath ref then mainDir |> Option.bind (fun dir -> loadExternalDevice strict dir ref)
+                                    else smcToSystem legacy ref)
 
                             match passiveSystems with
                             | None -> None
                             | Some ps ->
                                 let store = DsStore()
                                 store.DirectWrite(store.Projects, project)
-                                populateStore store project true activeSystems
-                                populateStore store project false ps
+                                populateStore (strict || legacy = CamelProperties || legacy = PascalProperties) store project true activeSystems
+                                populateStore (strict || legacy = CamelProperties || legacy = PascalProperties) store project false ps
+                                if strict then StrictSequence.validateCatalogs legacy pSmc store
                                 Some (project, store)
                     | _ -> None)
-        with ex -> log.Warn($"submodelToProjectStore failed: {ex.Message}", ex); None
+        with
+        | SequenceImportError _ -> reraise()
+        | ex -> log.Warn($"submodelToProjectStore failed: {ex.Message}", ex); None
 
     let tryGetSmcChild (smc: SubmodelElementCollection) (idShort: string) : SubmodelElementCollection option =
         if smc.Value = null then None

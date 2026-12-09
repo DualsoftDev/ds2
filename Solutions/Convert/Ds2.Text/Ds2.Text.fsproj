@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="Ds2TextLexeme.fs" />
     <Compile Include="Ds2TextSpec.fs" />
+    <Compile Include="Ds2TextModelValidation.fs" />
     <Compile Include="Ds2TextWriter.fs" />
   </ItemGroup>
 

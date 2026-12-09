@@ -141,6 +141,14 @@ public static partial class Interop
         return Ds2.Text.Ds2TextWriter.write(store, FirstProjectId(store));
     }
 
+    /// <summary>Editable DS2 model declarations, including the native identities, PLC tags and AID.</summary>
+    [JSExport]
+    internal static string BuildDs2ModelText(int handle)
+    {
+        var store = Require(handle);
+        return Ds2.Text.Ds2TextWriter.writeModel(store, FirstProjectId(store));
+    }
+
     /// <summary>Declaration identity-preserving DS2 Text; metadata bundle is separate.</summary>
     [JSExport]
     internal static string BuildDs2TextWithIdentity(int handle)

@@ -135,6 +135,20 @@ erDiagram
 
 ---
 
+## v1 AASX를 `.ds2`로 내보내기
+
+저장소 루트에서 아래 명령을 실행한다. 처음 두 줄은 변환기 빌드다.
+
+```bash
+dotnet build Solutions/Convert/Ds2.Aasx/Ds2.Aasx.fsproj
+dotnet build Solutions/Convert/Ds2.Text/Ds2.Text.fsproj
+dotnet fsi scripts/export-aasx-to-ds2.fsx "input.aasx" "output.ds2"
+```
+
+변환기는 현재 v1 형식과 `bUiwang` 시기의 시퀀스 모델을 자동으로 구분한다. 장치를 분할 저장한 경우 장치 AASX도 원래 상대 경로에 있어야 한다. 내보낸 파일은 `@model`을 지원하는 v1 DS2 Studio에서 열 수 있다. 주소의 값 조건, 참조 Call, 장치별 바인딩과 조건 트리를 확인하거나 편집할 수 있다. 필수 장치 파일이 빠졌거나 참조를 찾을 수 없으면 오류를 반환하고 기존 출력 파일을 보존한다.
+
+`bUiwang`의 복합 조건 그룹 전체에 지정된 상승 에지도 `.ds2`에 보존한다. 이 조건으로 현재 v1 시뮬레이터를 시작하면 실행할 수 없는 조건의 ID를 표시한다.
+
 ## 빌드 및 테스트
 
 ```bash

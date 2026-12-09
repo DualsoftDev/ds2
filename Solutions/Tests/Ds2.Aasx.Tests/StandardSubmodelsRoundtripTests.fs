@@ -319,6 +319,7 @@ let ``Provenance · AIMC Auto + Suppressed roundtrip via mapping SME idShort`` (
     let sink   = Ds2.Core.Kpi.KpiIdentifiers.opDataSinkPath "Kpi_Sys_dead_OEE"
     aimc.Mappings.Add({ SourceAidPath = source; SinkAasElementPath = sink; Transform = Identity })
     let autoMappingIdShort = Ds2.Core.Kpi.KpiIdentifiers.aimcMappingIdShort source sink
+    Assert.Equal("Mapping_73224b91", autoMappingIdShort)
     aimc.AutoOriginIdShorts.Add(autoMappingIdShort) |> ignore
     aimc.SuppressedAutoIdShorts.Add("Mapping_deadbeef") |> ignore
     let sm = AasxExportStandardSubmodels.aimcToSubmodel aimc "asset01"

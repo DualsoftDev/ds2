@@ -151,6 +151,13 @@ module internal AasxExportGraph =
                             Some (mkJsonProp<ResizeArray<TokenSpec>> attr.FieldName (value :?> ResizeArray<TokenSpec>))
                         elif prop.PropertyType = typeof<IOTag option> then
                             Some (mkJsonProp<IOTag option> attr.FieldName (value :?> IOTag option))
+                        elif prop.PropertyType = typeof<LegacyProjectExportProperties option> then
+                            (value :?> LegacyProjectExportProperties option)
+                            |> Option.map (mkJsonProp<LegacyProjectExportProperties> attr.FieldName)
+                        elif prop.PropertyType = typeof<LegacySystemProperties option> then
+                            (value :?> LegacySystemProperties option) |> Option.map (mkJsonProp attr.FieldName)
+                        elif prop.PropertyType = typeof<LegacyWorkProperties option> then
+                            (value :?> LegacyWorkProperties option) |> Option.map (mkJsonProp attr.FieldName)
                         elif prop.PropertyType = typeof<ValueSpec> then
                             Some (mkJsonProp<ValueSpec> attr.FieldName (value :?> ValueSpec))
                         elif prop.PropertyType = typeof<DateTimeOffset> then

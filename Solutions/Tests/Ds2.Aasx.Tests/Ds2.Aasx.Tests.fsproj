@@ -15,6 +15,11 @@
     <Compile Include="OpcUaScaleTests.fs" />
     <Compile Include="NewProjectExportTests.fs" />
     <Compile Include="LegacyAasxFormatTests.fs" />
+    <Compile Include="LegacyDeviceSourceTests.fs" />
+    <Compile Include="LegacyPascalTests.fs" />
+    <Compile Include="LegacyCatalogTests.fs" />
+    <Compile Include="TransitionalFlatTests.fs" />
+    <Compile Include="Ds2TextExportTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 
@@ -29,6 +34,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Core\Ds2.Core\Ds2.Core.fsproj" />
     <ProjectReference Include="..\..\Convert\Ds2.Aasx\Ds2.Aasx.fsproj" />
+    <ProjectReference Include="..\..\Convert\Ds2.Text\Ds2.Text.fsproj" />
     <ProjectReference Include="..\Ds2.TestKit\Ds2.TestKit.fsproj" />
   </ItemGroup>
 

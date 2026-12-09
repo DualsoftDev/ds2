@@ -15,6 +15,13 @@
     <Compile Include="Concepts\TemplateLoader.fs" />
     <Compile Include="Concepts\TemplateScaffold.fs" />
     <Compile Include="Import\Core.fs" />
+    <Compile Include="Import\LegacyGuards.fs" />
+    <Compile Include="Import\LegacyApiCallCatalog.fs" />
+    <Compile Include="Import\LegacyFlatValues.fs" />
+    <Compile Include="Import\LegacySequence.fs" />
+    <Compile Include="Import\LegacyPascalSequence.fs" />
+    <Compile Include="Import\StrictSequence.fs" />
+    <Compile Include="Import\LegacyDeviceSources.fs" />
     <Compile Include="Export\Core.fs" />
     <Compile Include="Common\PropertyConversion.fs" />
     <Compile Include="Common\FieldValidation.fs" />

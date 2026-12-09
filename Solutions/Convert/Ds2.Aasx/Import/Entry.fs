@@ -193,7 +193,7 @@ module AasxImporter =
                         // SequenceModel 서브모델 찾기 (구 버전 "SequenceControlSubmodel" 이름도 받는다 — 요소 idShort 가 지금 규격일 때만)
                         if (sm.IdShort = SubmodelModelIdShort || sm.IdShort = LegacySubmodelIdShort)
                            && not (isLegacySuffixedIdShortFormat sm) then
-                            submodelToProjectStore sm (Some mainDir)
+                            submodelToProjectStore false sm (Some mainDir)
                         else None)
                 match result with
                 | None ->
@@ -238,42 +238,48 @@ module AasxImporter =
 
                     Some store)
 
-    let importIntoStoreWithError (store: DsStore) (path: string) : Result<unit, string> =
+    let private readProjectForImport strict (env: Environment) mainDir deviceSources =
+        if env.Submodels = null then
+            Error "AASX 파일 구조 오류:\n\nSubmodels가 없습니다."
+        else
+            let models =
+                env.Submodels
+                |> Seq.filter (fun sm -> sm.IdShort = SubmodelModelIdShort || sm.IdShort = LegacySubmodelIdShort)
+                |> Seq.toList
+            match models with
+            | _ when strict && models.Length <> 1 ->
+                Error $"AASX에 v1 시퀀스 모델이 하나 있어야 합니다. 발견된 수: {models.Length}"
+            | [] ->
+                log.Info($"'{SubmodelModelIdShort}' Submodel을 찾을 수 없습니다. 기본 프로젝트를 생성합니다.")
+                let newProject = Project("Imported AASX")
+                let newStore = DsStore()
+                newStore.DirectWrite(newStore.Projects, newProject)
+                let newSystem = DsSystem("NewSystem")
+                newSystem.SystemType <- Some "Cylinder_1"
+                newStore.DirectWrite(newStore.Systems, newSystem)
+                newProject.ActiveSystemIds.Add(newSystem.Id)
+                let newFlow = Flow("NewFlow", newSystem.Id)
+                newStore.DirectWrite(newStore.Flows, newFlow)
+                Ok (newProject, newStore)
+            | _ when models |> List.exists isLegacySuffixedIdShortFormat -> Error LegacyFormatError
+            | first :: _ ->
+                try
+                    if not (List.isEmpty deviceSources) then LegacyDeviceSources.resolve first deviceSources
+                    match models |> List.tryPick (fun sm -> submodelToProjectStore strict sm (Some mainDir)) with
+                    | Some result -> Ok result
+                    | None -> Error $"'{first.IdShort}' 서브모델에서 DS2 프로젝트를 읽을 수 없습니다."
+                with SequenceImportError message -> Error message
+
+    let private importIntoStoreCore strict deviceSources (store: DsStore) (path: string) : Result<unit, string> =
         validateAll () |> ignore
 
         match readEnvironmentWithError path with
         | Error msg -> Error msg
         | Ok env ->
-            if env.Submodels = null then
-                Error "AASX 파일 구조 오류:\n\nSubmodels가 없습니다."
-            elif env.Submodels |> Seq.exists (fun sm ->
-                    (sm.IdShort = SubmodelModelIdShort || sm.IdShort = LegacySubmodelIdShort)
-                    && isLegacySuffixedIdShortFormat sm) then
-                Error LegacyFormatError
-            else
-                let mainDir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))
-                let result =
-                    env.Submodels
-                    |> Seq.tryPick (fun sm ->
-                        if sm.IdShort = SubmodelModelIdShort || sm.IdShort = LegacySubmodelIdShort then
-                            submodelToProjectStore sm (Some mainDir)
-                        else None)
-
-                let (project, imported) =
-                    match result with
-                    | Some (p, s) -> (p, s)
-                    | None ->
-                        log.Info($"'{SubmodelModelIdShort}' Submodel을 찾을 수 없습니다. 기본 프로젝트를 생성합니다.")
-                        let newProject = Project("Imported AASX")
-                        let newStore = DsStore()
-                        newStore.DirectWrite(newStore.Projects, newProject)
-                        let newSystem = DsSystem("NewSystem")
-                        newSystem.SystemType <- Some "Cylinder_1"
-                        newStore.DirectWrite(newStore.Systems, newSystem)
-                        newProject.ActiveSystemIds.Add(newSystem.Id)
-                        let newFlow = Flow("NewFlow", newSystem.Id)
-                        newStore.DirectWrite(newStore.Flows, newFlow)
-                        (newProject, newStore)
+            let mainDir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))
+            match readProjectForImport strict env mainDir deviceSources with
+            | Error msg -> Error msg
+            | Ok (project, imported) ->
 
                 let entries = readAllZipEntries path |> Option.defaultValue (System.Collections.Generic.Dictionary<string, byte[]>())
                 AasxProjectCache.set store project (box env) entries
@@ -321,6 +327,14 @@ module AasxImporter =
                     log.Info($"OriginFlowId 자동 복구: {healed}개 ApiCall")
 
                 Ok ()
+
+    let importIntoStoreWithError store path = importIntoStoreCore false [] store path
+
+    /// Require a recognized, complete sequence model when converting a file to v1 text.
+    let importSequenceModelIntoStoreWithError store path = importIntoStoreCore true [] store path
+
+    let importSequenceWithDeviceSourcesIntoStoreWithError store path deviceSources =
+        importIntoStoreCore true deviceSources store path
 
     let importIntoStore (store: DsStore) (path: string) : bool =
         match importIntoStoreWithError store path with

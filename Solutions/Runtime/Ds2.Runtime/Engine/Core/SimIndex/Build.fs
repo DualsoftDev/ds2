@@ -22,6 +22,7 @@ module internal SimIndexBuild =
     /// 빈 And 만 잡으므로 여기 걸리지 않는다. 게다가 그룹 부정 토글이 생기면서 이 상태는
     /// «빈 그룹 추가 → 부정 클릭» 두 번으로 닿을 수 있게 되었다 — 트리에 넣기 전에 걸러 낸다.
     let rec private isEmptyCondition (cc: Condition) =
+        not cc.LegacyEvaluateEmpty && not cc.LegacyGroupRising &&
         cc.ApiCalls.Count = 0 && (cc.Children |> Seq.forall isEmptyCondition)
 
     /// Condition 트리를 ConditionExpression 으로 변환. cc.IsOR / cc.IsInverted 보존.
@@ -29,6 +30,8 @@ module internal SimIndexBuild =
     /// Call/Work 공용 — `conditions` 컬렉션만 받음.
     let private buildConditionExpression store (conditionType: ConditionType) (conditions: ResizeArray<Condition>) : ConditionExpression =
         let rec convertOne (cc: Condition) : ConditionExpression =
+            if cc.LegacyGroupRising then
+                raise (NotSupportedException($"조건 {cc.Id}은 그룹 전체의 상승 에지를 사용합니다. 이 런타임은 이 조건을 실행할 수 없습니다."))
             let leafExprs =
                 SimIndexAlgorithms.convertApiCallsToExpressions store conditionType cc.ApiCalls
             let childExprs =

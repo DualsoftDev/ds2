@@ -64,7 +64,7 @@ module Ds2TextSpec =
         | StringValue  v -> render "string"  Ds2TextLexeme.jsonString op v
 
     /// `at "주소"` 는 타입 뒤에 들어간다 — `int16 at "D10" == 4`.
-    /// 타입이 없는 `undefined` 에는 주소를 붙일 수 없다(파서가 거절한다).
+    /// 타입이 없는 사양에서 태그의 타입은 formatBinding이 별도로 적는다.
     let formatWithTag (op: string) (address: string option) (spec: ValueSpec) : string =
         let body = format op spec
         match address with
@@ -73,6 +73,27 @@ module Ds2TextSpec =
             match body.IndexOf ' ' with
             | -1  -> body
             | idx -> body.Substring(0, idx) + " at " + Ds2TextLexeme.jsonString addr + " " + body.Substring(idx + 1)
+
+    /// A tag can have a physical type and address even when no value condition was set.
+    let formatBinding op (tag: IOTag option) spec =
+        match tag, spec with
+        | Some t, UndefinedValue ->
+            let scalar =
+                match t.DataType with
+                | IOTagDataType.BOOL -> "bool"
+                | IOTagDataType.SINT -> "int8"
+                | IOTagDataType.INT -> "int16"
+                | IOTagDataType.DINT -> "int32"
+                | IOTagDataType.LINT -> "int64"
+                | IOTagDataType.USINT -> "uint8"
+                | IOTagDataType.UINT -> "uint16"
+                | IOTagDataType.UDINT -> "uint32"
+                | IOTagDataType.ULINT -> "uint64"
+                | IOTagDataType.REAL -> "float32"
+                | IOTagDataType.LREAL -> "float64"
+                | IOTagDataType.STRING -> "string"
+            sprintf "undefined at %s as %s" (Ds2TextLexeme.jsonString t.Address) scalar
+        | _ -> formatWithTag op (tag |> Option.map (fun t -> t.Address)) spec
 
     /// 기본 binding 은 「주소 없는 bool 단일 true」다 — 이것과 같으면 줄을 생략한다.
     let isDefaultBoolTrue (address: string option) (spec: ValueSpec) =

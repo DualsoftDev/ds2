@@ -101,7 +101,6 @@ module KpiIdentifiers =
         sprintf "OperationalData/%s" opDataItemIdShort
 
     /// AIMC Mapping SME idShort (source+sink 결정론 hash).
-    /// [A-Za-z0-9_] 만 사용 가능 → uint32 hex 로 부호 방지. 여기와 export/import 가 동일 함수 공유해야 함.
+    /// AASX와 SDF를 서로 다른 프로세스에서 열어도 같은 자동 생성 매핑을 가리켜야 한다.
     let aimcMappingIdShort (source: string) (sink: string) : string =
-        let combined = source + "->" + sink
-        sprintf "Mapping_%08x" (uint32 (combined.GetHashCode()))
+        "Mapping_" + entityHash8 (source + "->" + sink)
